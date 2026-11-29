@@ -1,0 +1,86 @@
+name: Validate Profile Assets & Markdown
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: SVG & Markdown Integrity Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate SVGs & README Asset Pointers
+        shell: python
+        run: |
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          from typing import List
+
+          def enforce_invariants() -> None:
+              root: Path = Path.cwd()
+              assets: List[Path] = sorted((root / "assets").glob("*.svg"))
+
+              if not assets:
+                  print("[-] Error: No SVG assets found in /assets", file=sys.stderr)
+                  sys.exit(1)
+
+              for asset in assets:
+                  try:
+                      document = ET.parse(asset)
+                  except ET.ParseError as error:
+                      print(f"[-] Error: Invalid XML/SVG at {asset}: {error}", file=sys.stderr)
+                      sys.exit(1)
+
+                  svg = document.getroot()
+                  if svg.tag != "{http://www.w3.org/2000/svg}svg":
+                      print(f"[-] Error: Invalid SVG namespace in {asset}", file=sys.stderr)
+                      sys.exit(1)
+
+                  if not svg.get("viewBox"):
+                      print(f"[-] Error: Missing viewBox in {asset}", file=sys.stderr)
+                      sys.exit(1)
+
+                  if svg.get("role") != "img":
+                      print(f"[-] Error: Missing role='img' in {asset}", file=sys.stderr)
+                      sys.exit(1)
+
+                  title_el = svg.find("{http://www.w3.org/2000/svg}title")
+                  if title_el is None or not title_el.text:
+                      print(f"[-] Error: Missing <title> in {asset}", file=sys.stderr)
+                      sys.exit(1)
+
+              readme_path: Path = root / "README.md"
+              if not readme_path.exists():
+                  print("[-] Error: README.md missing from root", file=sys.stderr)
+                  sys.exit(1)
+
+              readme: str = readme_path.read_text(encoding="utf-8")
+              references: List[str] = re.findall(r'<img[^>]+src="([^"]+)"', readme)
+
+              local_refs: List[str] = [ref for ref in references if not ref.startswith(("http://", "https://"))]
+              missing: List[str] = [ref for ref in local_refs if not (root / ref).is_file()]
+
+              if missing:
+                  print("[-] Error: Broken local image pointers: " + ", ".join(missing), file=sys.stderr)
+                  sys.exit(1)
+
+              print(f"[+] Validated {len(assets)} SVGs and {len(local_refs)} local pointers successfully.")
+              sys.exit(0)
+
+          if __name__ == "__main__":
+              enforce_invariants()

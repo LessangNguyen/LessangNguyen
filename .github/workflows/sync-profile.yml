@@ -1,0 +1,211 @@
+name: Sync Neural Observatory Profile & Contribution Snake
+
+on:
+  schedule:
+    # every 6 hours
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - assets/snake.svg
+      - assets/activity.svg
+      - assets/telemetry.svg
+      - assets/projects.svg
+
+concurrency:
+  group: contribution-snake
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Neural Observatory snake (amber snake · emerald & gold dots)
+        uses: Platane/snk/svg-only@v3
+        with:
+          github_user_name: LessangNguyen
+          outputs: |
+            assets/snake.svg?palette=github-dark&color_snake=#f59e0b&color_dots=#131822,#064e3b,#047857,#10b981,#fbbf24
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Strip stray progress bar artifact & ensure WCAG A11y invariants
+        run: |
+          sed -i 's/\.u{/\.u{display:none;/' assets/snake.svg
+          sed -i 's/viewBox="-16 -32 880 192"/viewBox="-16 -32 880 160"/' assets/snake.svg
+          sed -i 's/<svg /<svg role="img" aria-label="Contribution Snake" /' assets/snake.svg
+          sed -i 's/<desc>/<title>Contribution Snake<\/title><desc>/' assets/snake.svg
+
+      - name: Sync real GitHub contributions & streak into SVG cards
+        shell: python
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          import datetime
+          import json
+          import os
+          import re
+          import urllib.request
+          from pathlib import Path
+
+          USER = "LessangNguyen"
+          TOKEN = os.environ.get("GITHUB_TOKEN", "")
+          HEADERS = {"User-Agent": "LessangNguyen-Observatory-Sync"}
+          if TOKEN:
+              HEADERS["Authorization"] = f"Bearer {TOKEN}"
+
+          def fetch_text(url: str, extra_headers=None) -> str:
+              hdrs = dict(HEADERS)
+              if extra_headers:
+                  hdrs.update(extra_headers)
+              req = urllib.request.Request(url, headers=hdrs)
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return resp.read().decode("utf-8")
+
+          user_data = json.loads(fetch_text(f"https://api.github.com/users/{USER}"))
+          repos_data = json.loads(fetch_text(f"https://api.github.com/users/{USER}/repos?per_page=100"))
+          pub_repos = int(user_data.get("public_repos", len(repos_data)))
+          total_stars = sum(int(r.get("stargazers_count", 0)) for r in repos_data)
+
+          contrib_html = fetch_text(
+              f"https://github.com/users/{USER}/contributions",
+              {"User-Agent": "Mozilla/5.0"},
+          )
+          m_total = re.search(r"([\d,]+)\s+contributions", contrib_html)
+          total_contribs = int(m_total.group(1).replace(",", "")) if m_total else 29
+
+          day_matches = re.findall(r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-level="(\d)"', contrib_html)
+          active_dates = sorted(
+              datetime.date.fromisoformat(d) for d, lvl in day_matches if int(lvl) > 0
+          )
+          active_days_count = len(active_dates)
+
+          longest_streak = 0
+          cur_run = 0
+          prev_d = None
+          run_start = None
+          best_start = None
+          best_end = None
+          for d in active_dates:
+              if prev_d and (d - prev_d).days == 1:
+                  cur_run += 1
+              else:
+                  cur_run = 1
+                  run_start = d
+              if cur_run >= longest_streak:
+                  longest_streak = cur_run
+                  best_start = run_start
+                  best_end = d
+              prev_d = d
+
+          current_streak = 0
+          if active_dates:
+              today = datetime.date.today()
+              if (today - active_dates[-1]).days <= 1:
+                  current_streak = 1
+                  for i in range(len(active_dates) - 1, 0, -1):
+                      if (active_dates[i] - active_dates[i - 1]).days == 1:
+                          current_streak += 1
+                      else:
+                          break
+
+          first_range = f"{active_dates[0].strftime('%b %Y')} – Present" if active_dates else "Jul 2026 – Present"
+          if best_start and best_end:
+              if best_start == best_end:
+                  longest_range = f"{best_start.strftime('%b')} {best_start.day}, {best_start.year}"
+              else:
+                  longest_range = f"{best_start.strftime('%b')} {best_start.day} – {best_end.strftime('%b')} {best_end.day}, {best_end.year}"
+          else:
+              longest_range = "No streak yet"
+          streak_status = "Active Streak" if current_streak > 0 else "Standing By"
+
+          activity_path = Path("assets/activity.svg")
+          if activity_path.exists():
+              a_txt = activity_path.read_text(encoding="utf-8")
+              a_txt = re.sub(
+                  r'aria-label="06 CONTRIBUTION METRICS — [^"]+"',
+                  f'aria-label="06 CONTRIBUTION METRICS — {total_contribs} Total Contributions, Current Streak {current_streak} days, Longest Streak {longest_streak} days"',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-total-contribs"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{total_contribs}\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-first-range"[^>]*>)[^<]+(</text>)',
+                  rf'\g<1>{first_range}\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-repo-days"[^>]*>)[^<]+(</text>)',
+                  rf'\g<1>{pub_repos} public repos · {active_days_count} active days\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-cur-streak"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{current_streak}\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-streak-status"[^>]*>)[^<]+(</text>)',
+                  rf'\g<1>{streak_status}\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-longest-streak"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{longest_streak}\g<2>',
+                  a_txt,
+              )
+              a_txt = re.sub(
+                  r'(<text id="stat-longest-range"[^>]*>)[^<]+(</text>)',
+                  rf'\g<1>{longest_range}\g<2>',
+                  a_txt,
+              )
+              activity_path.write_text(a_txt, encoding="utf-8")
+
+          telemetry_path = Path("assets/telemetry.svg")
+          if telemetry_path.exists():
+              t_txt = telemetry_path.read_text(encoding="utf-8")
+              t_txt = re.sub(
+                  r'(<text id="tel-repos"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{pub_repos:02d}\g<2>',
+                  t_txt,
+              )
+              t_txt = re.sub(
+                  r'(<text id="tel-contribs"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{total_contribs:02d}\g<2>',
+                  t_txt,
+              )
+              t_txt = re.sub(
+                  r'(<text id="tel-active-days"[^>]*>)\d+(</text>)',
+                  rf'\g<1>{active_days_count:02d}\g<2>',
+                  t_txt,
+              )
+              telemetry_path.write_text(t_txt, encoding="utf-8")
+
+          proj_path = Path("assets/projects.svg")
+          if proj_path.exists():
+              p_txt = proj_path.read_text(encoding="utf-8")
+              p_txt = re.sub(
+                  r'(<text id="proj-summary"[^>]*>)[^<]+(</text>)',
+                  rf'\g<1>{pub_repos} public repositories · ★ {total_stars} total stars\g<2>',
+                  p_txt,
+              )
+              proj_path.write_text(p_txt, encoding="utf-8")
+
+      - name: Commit & Push
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore: update contribution snake & profile metrics"
+          file_pattern: "assets/snake.svg assets/activity.svg assets/telemetry.svg assets/projects.svg"
+          commit_user_name: github-actions[bot]
+          commit_user_email: 41898282+github-actions[bot]@users.noreply.github.com
+          commit_author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
