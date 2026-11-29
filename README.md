@@ -16,7 +16,7 @@
 <br/>
 
 <div align="center">
-  <img src="assets/projects.svg" width="100%" alt="03 Featured Work — stroke-prediction, autonomous-inventory-management, fcj-workshop-Nguyen_Hoang_Khang"/>
+  <img src="assets/projects.svg" width="100%" alt="03 Featured Work — MediMind-Clinical-AI/chatbot_medical, autonomous-inventory-management, stroke-prediction"/>
 </div>
 
 <br/>
